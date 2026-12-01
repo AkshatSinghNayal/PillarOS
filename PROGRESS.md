@@ -74,7 +74,7 @@ Updated: 2 December 2026. This file distinguishes implemented behavior from exte
 - Important files: routers/analytics.py, features/Dashboard.tsx, Notes.tsx, Resources.tsx, hooks/useAutosave.ts, lib/api.ts.
 - Verification: local-midnight and DST interval accounting, safe Markdown and autosave race/navigation tests pass. Browser resource completion, note persistence, theme and dashboard preference checks are included.
 
-## Phase 9 — local release candidate; external deployment pending
+## Phase 9 — frontend deployed; backend deployment pending
 
 - Versioned credential-free JSON backup, bounded validation and preview, owner-safe UUID mapping, atomic/idempotent restoration, canonical roadmap exports and study-time CSV.
 - Setup/deployment/security documentation, reproducible disposable PostgreSQL verification script, strict TypeScript production build, API/component/browser tests and desktop/light/mobile screenshots.
@@ -91,11 +91,12 @@ Updated: 2 December 2026. This file distinguishes implemented behavior from exte
 - Build: strict TypeScript plus Vite production build passes. Non-blocking upstream Zod annotation warnings and a >500 kB bundle warning remain.
 - Dependency audit: zero known npm vulnerabilities after updating the test dependency. One upstream Starlette/httpx deprecation warning appears in API tests.
 - Hosting preparation: Render Blueprint and Vercel routing template pass their published configuration schemas. Staged filenames exclude local secrets, databases, dependencies and generated outputs; a credential-pattern scan passed before publication.
+- Vercel frontend: production build READY, with live browser checks returning HTTP 200 for `/` and `/login` and no JavaScript page errors. The API is not connected yet, so the app displays "Server unavailable". Render plan approved in chat; database environment setup, migration and API deployment remain pending. See [deployment status](docs/DEPLOYMENT_STATUS.md) for exact targets and continuation steps.
 
 ## Remaining work and operational limits
 
 - Supply the user's dedicated Neon connection strings locally and verify connectivity there. No credentials have been requested in chat, exposed in the frontend or committed.
-- Deploy behind HTTPS and verify production cookies/origin/CSP configuration at the chosen host. No hosting or paid resource has been created.
+- Frontend is deployed behind HTTPS on Vercel. Deploy the Render backend, connect the dedicated Neon database, and verify production cookies/origin/CSP configuration. No paid resource has been created.
 - Use one API worker with the in-process rate limiter; configure shared reverse-proxy limiting before horizontal scaling.
 - Hosting preparation: Render Blueprint, Python runtime selection and a Vercel same-origin API/SPA routing template are included. The actual Render URL must replace the template placeholder before deploying the frontend; provider deployment and live TLS/cookie verification remain pending.
 - Real-device/accessibility review and production load testing remain prudent release verification; local Chromium coverage is not a formal accessibility certification.

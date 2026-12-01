@@ -64,6 +64,8 @@ Then restart the API. [Database health](http://localhost:8000/api/v1/health/data
 
 The recommended setup is **Vercel frontend + Render FastAPI service + Neon PostgreSQL**. The repository includes a Render Blueprint and a Vercel routing template. Follow the [deployment guide](docs/DEPLOYMENT.md) to configure credentials privately and route `/api` through the frontend origin so secure-cookie login works. Vercel-only hosting is possible with additional serverless configuration and limits; it is not the tested deployment target of this checkout.
 
+See [current deployment status](docs/DEPLOYMENT_STATUS.md) for live targets and remaining configuration. The frontend has been deployed; the backend and database connection remain pending, so the full hosted application is not operational yet.
+
 ## Your first study day
 
 1. Import `examples/roadmap.json`, inspect its preview, and confirm.
