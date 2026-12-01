@@ -1,6 +1,9 @@
+import re
 from functools import lru_cache
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+SCHEMA_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 
 
 class Settings(BaseSettings):
@@ -9,12 +12,22 @@ class Settings(BaseSettings):
     )
     database_url: str = "sqlite:///./pillaros.db"
     migration_database_url: str | None = None
+    database_schema: str = "pillaros"
     jwt_secret: str = Field(min_length=32)
     jwt_access_token_expire_minutes: int = Field(default=30, ge=1, le=120)
     jwt_refresh_token_expire_days: int = Field(default=7, ge=1, le=30)
     frontend_url: str = "http://localhost:5173"
     app_env: str = "development"
     pillaros_initialize_empty_database: bool = False
+
+    @field_validator("database_schema")
+    @classmethod
+    def validate_database_schema(cls, value: str) -> str:
+        if not SCHEMA_NAME_RE.match(value):
+            raise ValueError("DATABASE_SCHEMA must be a valid lowercase PostgreSQL identifier")
+        if value in {"public", "information_schema"} or value.startswith("pg_"):
+            raise ValueError("DATABASE_SCHEMA must be a dedicated non-public schema")
+        return value
 
     @model_validator(mode="after")
     def production(self):

@@ -37,13 +37,14 @@ Open [PillarOS](http://localhost:5173). Create your own account, choose optional
 
 ## Connect Neon
 
-Use a **dedicated database** in your existing cluster. Do not point migrations at a database containing unrelated applications. No Neon connection has been made during local implementation.
+Use either a **dedicated database** or a **dedicated PostgreSQL schema** (`DATABASE_SCHEMA=pillaros` by default). All PillarOS tables, foreign keys, indexes, and `alembic_version` are explicitly schema-qualified inside `pillaros` (never `public`) so existing projects' tables and migration histories in `public` remain untouched. No Neon connection has been made during local implementation.
 
 Edit the local `.env` using `.env.example` as a guide. Never put these values in frontend variables or commit them:
 
 ```dotenv
 DATABASE_URL=postgresql+psycopg://USER:PASSWORD@HOST-pooler/DB?sslmode=require
 MIGRATION_DATABASE_URL=postgresql+psycopg://USER:PASSWORD@HOST/DB?sslmode=require
+DATABASE_SCHEMA=pillaros
 JWT_SECRET=<at-least-32-random-characters>
 FRONTEND_URL=http://localhost:5173
 APP_ENV=development
@@ -51,14 +52,14 @@ APP_ENV=development
 
 Use the pooled endpoint for API requests and direct endpoint for Alembic, following [Neon’s connection guidance](https://neon.com/docs/connect/connection-pooling). The API pool is limited to five connections plus two overflow connections, per worker. Neon TLS is enforced; passwords with reserved URI characters must be URL-encoded. Generate a secret locally with `python3 -c 'import secrets; print(secrets.token_urlsafe(48))'`.
 
-Once the dedicated database is configured, apply migrations explicitly from `backend/`:
+Once the database is configured, apply migrations explicitly from `backend/`:
 
 ```sh
 uv run --frozen alembic upgrade head
 uv run --frozen alembic check
 ```
 
-Then restart the API. [Database health](http://localhost:8000/api/v1/health/database) performs a read-only `SELECT 1`. Migrations do not run at normal application startup. An explicit first-deploy option can initialize a verified empty PostgreSQL database using server-held credentials; see [deployment](docs/DEPLOYMENT.md#initialize-an-empty-database-with-server-held-credentials). Do not run downgrade commands against real data without reviewing their data loss implications.
+Then restart the API. [Database health](http://localhost:8000/api/v1/health/database) performs a read-only `SELECT 1`. Migrations do not run at normal application startup. An explicit first-deploy option can initialize a verified absent or empty PillarOS PostgreSQL schema using server-held credentials while preserving unrelated schemas such as `public`; see [deployment](docs/DEPLOYMENT.md#initialize-an-empty-database-with-server-held-credentials). Do not run downgrade commands against real data without reviewing their data loss implications.
 
 ## Deploy
 

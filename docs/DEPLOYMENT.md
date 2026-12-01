@@ -61,11 +61,13 @@ study.example.com {
 
 The API uses HttpOnly Secure SameSite=Lax cookies in production, an explicit origin allowlist and CSRF tokens for writes. Keep frontend and API at the same public origin. Do not expose the Vite development server to the Internet.
 
-## Initialize an empty database with server-held credentials
+## Initialize the PillarOS schema with server-held credentials
 
 For a first deployment where credentials are stored only in Render, set `PILLAROS_INITIALIZE_EMPTY_DATABASE=true` on the PillarOS service and deploy the reviewed application commit. This is opt-in and disabled by default. It uses `MIGRATION_DATABASE_URL`, falling back to `DATABASE_URL` when the direct migration URL is unset. A Neon pooled endpoint is refused for initialization.
 
-Before creating anything, the initializer acquires a PostgreSQL session advisory lock and inspects non-system, non-extension relations across user schemas. It requires the public schema and refuses a non-empty database without PillarOS migration history, including unrelated tables in other schemas. On a verified empty database it applies the checked-in Alembic migration on that same locked connection. An already-current PillarOS schema is a no-op; partial or different migration history requires a reviewed manual upgrade. System databases are refused. The initializer never drops tables or existing records.
+PillarOS isolates all of its 23 tables, foreign keys, indexes, and its `alembic_version` table inside a dedicated non-public PostgreSQL schema (`DATABASE_SCHEMA`, defaulting to `pillaros`). Before creating anything, the initializer acquires a PostgreSQL session advisory lock and inspects only non-extension relations inside the target `pillaros` schema. Unrelated objects and migration histories in other schemas (such as another project's tables in `public`) are preserved untouched.
+
+If the target `pillaros` schema does not exist or is empty, the initializer applies the checked-in Alembic migration on that same locked connection. An already-current `pillaros` schema is a no-op; non-empty target schemas without PillarOS migration history or partial/divergent history in `pillaros` are refused without dropping or modifying existing objects. System databases and `public`/`pg_*`/`information_schema` target schemas are refused.
 
 After successful initialization, set `PILLAROS_INITIALIZE_EMPTY_DATABASE=false` and deploy again. Leave it disabled during normal operation. Future schema upgrades remain an explicit Alembic release step; this option is not a general automatic migration mechanism. Verify application workflows as well as database connectivity.
 

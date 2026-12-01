@@ -35,8 +35,7 @@ def db(tmp_path):
         control = make_engine(postgres)
         with control.begin() as connection:
             connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-        url = parsed.update_query_dict({"options": f"-csearch_path={schema}"})
-        engine = make_engine(url.render_as_string(hide_password=False))
+        engine = make_engine(postgres, schema=schema)
     else:
         engine = make_engine(f"sqlite:///{tmp_path}/test.db")
     Base.metadata.create_all(engine)

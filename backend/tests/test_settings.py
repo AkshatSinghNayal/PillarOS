@@ -20,3 +20,16 @@ def test_invalid_production_settings_do_not_expose_signing_secret():
     assert "Production requires HTTPS and PostgreSQL" in message
     assert secret not in message
     assert "input_value" not in message
+
+
+@pytest.mark.parametrize(
+    "schema",
+    ["public", "information_schema", "pg_catalog", "pg_toast", "PillarOS", "pillaros;drop"],
+)
+def test_rejects_unsafe_or_public_database_schema(schema):
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            jwt_secret="isolated-settings-test-secret-at-least-32-characters",
+            database_schema=schema,
+        )

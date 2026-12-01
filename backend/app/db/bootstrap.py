@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
 from app.core.config import Settings, settings
-from app.db.session import Base, make_engine
+from app.db.session import expected_table_names, make_engine
 from app.models import entities  # noqa: F401
 
 BACKEND = Path(__file__).resolve().parents[2]
@@ -21,6 +21,7 @@ def initialize_empty_database(configuration: Settings | None = None) -> str:
     if not config.pillaros_initialize_empty_database:
         return "disabled"
 
+    target_schema = Settings.validate_database_schema(config.database_schema)
     url = config.migration_database_url or config.database_url
     parsed = make_url(url)
     if parsed.get_backend_name() != "postgresql":
@@ -33,41 +34,48 @@ def initialize_empty_database(configuration: Settings | None = None) -> str:
     alembic = Config(str(BACKEND / "alembic.ini"))
     alembic.set_main_option("script_location", str(BACKEND / "alembic"))
     heads = set(ScriptDirectory.from_config(alembic).get_heads())
-    engine = make_engine(url)
+    engine = make_engine(url, schema=target_schema)
     try:
         with engine.connect() as connection:
             # A direct connection keeps this session lock across migration transactions.
             connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": BOOTSTRAP_LOCK})
             connection.commit()
             try:
-                if connection.scalar(text("SELECT current_schema()")) != "public":
-                    raise RuntimeError("First-deploy initialization requires the public schema")
-                objects = connection.execute(text("""
-                    SELECT n.nspname, c.relname
-                    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                    WHERE n.nspname NOT LIKE 'pg_%'
-                      AND n.nspname <> 'information_schema'
-                      AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
-                      AND NOT EXISTS (
-                          SELECT 1 FROM pg_depend d
-                          WHERE d.classid = 'pg_class'::regclass
-                            AND d.objid = c.oid AND d.deptype = 'e'
-                      )
-                """)).all()
-                public_tables = {name for schema, name in objects if schema == "public"}
-                if "alembic_version" in public_tables:
-                    versions = set(connection.scalars(text("SELECT version_num FROM public.alembic_version")))
-                    if versions == heads and set(Base.metadata.tables) <= public_tables:
+                schema_tables = set(
+                    connection.scalars(
+                        text("""
+                            SELECT c.relname
+                            FROM pg_class c
+                            JOIN pg_namespace n ON n.oid = c.relnamespace
+                            WHERE n.nspname = :schema
+                              AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM pg_depend d
+                                  WHERE d.classid = 'pg_class'::regclass
+                                    AND d.objid = c.oid AND d.deptype = 'e'
+                              )
+                        """),
+                        {"schema": target_schema},
+                    )
+                )
+                if "alembic_version" in schema_tables:
+                    versions = set(
+                        connection.scalars(text(f'SELECT version_num FROM "{target_schema}"."alembic_version"'))
+                    )
+                    if versions == heads and expected_table_names() <= schema_tables:
                         return "already_initialized"
-                    raise RuntimeError("Existing migration history requires a reviewed manual Alembic upgrade")
-                if objects:
                     raise RuntimeError(
-                        "Refusing to initialize a non-empty database. Use a dedicated empty database "
-                        "or apply reviewed migrations manually."
+                        f"Existing migration history in schema '{target_schema}' requires a reviewed manual Alembic upgrade"
+                    )
+                if schema_tables:
+                    raise RuntimeError(
+                        f"Refusing to initialize non-empty schema '{target_schema}'. "
+                        "Use an empty schema or apply reviewed migrations manually."
                     )
                 connection.commit()
                 # The exact inspected connection is reused; no credentials leave the server.
                 alembic.attributes["connection"] = connection
+                alembic.attributes["database_schema"] = target_schema
                 command.upgrade(alembic, "head")
                 connection.commit()
                 return "initialized"
