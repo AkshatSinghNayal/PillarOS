@@ -1,0 +1,3 @@
+pillar_id,roadmap_id,week_number,question_id,question,max_marks
+operating-systems,os-csv,1,os-q1,What is a process?,2
+operating-systems,os-csv,1,os-q2,Explain context switching.,4

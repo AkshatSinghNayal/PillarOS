@@ -1,0 +1,9 @@
+# Roadmap import schema v1
+
+JSON is canonical. A document has schema_version: 1 and either pillar + roadmap or curricula: [{pillar, roadmap}, ...]. IDs are strings stable within a roadmap. See examples/roadmap.json. Required hierarchy: roadmap.weeks[].days[].topics[]. Duplicate IDs at each level are rejected. Optional assessment questions and practical_tasks belong to a week. Resource URLs must use http/https. Limit: 2 MiB, depth 20, 20,000 topics, 10,000 questions.
+
+CSV UTF-8 columns: pillar_id,roadmap_id,week_number,week_title,day_number,day_title,topic_id,topic_title,topic_description,estimated_minutes,priority,resource_title,resource_url,exercise. One topic per row; stable topic IDs may not repeat. Assessment CSV uses pillar_id,roadmap_id,week_number,question_id,question,max_marks; it targets existing weeks and is imported using merge/update.
+
+Markdown grammar: optional YAML frontmatter with pillar_id,roadmap_id,title,color; exactly one # pillar title, ## Week N — Title, ### Day N — Title; task-list items become topics. #### Resources contains Markdown http/https links attached to the preceding topic. #### Assessment contains numbered interview questions for the current week. No arbitrary prose/PDF conversion. Stable IDs are derived from heading numbers and topic titles; use JSON when renaming imported topics while preserving IDs.
+
+Preview performs server validation and reports counts and existing IDs. Create rejects existing roadmap IDs. Merge adds missing records and leaves existing content intact. Update replaces matching content fields without changing progress, notes, revisions or attempt history; missing existing records are retained. Skip skips existing roadmaps. All curricula in a document commit in one transaction. A selected pillar overrides the destination for a single curriculum only.
