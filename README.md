@@ -58,7 +58,7 @@ uv run --frozen alembic upgrade head
 uv run --frozen alembic check
 ```
 
-Then restart the API. [Database health](http://localhost:8000/api/v1/health/database) performs a read-only `SELECT 1`. Migrations never run automatically at application startup. Do not run downgrade commands against real data without reviewing their data loss implications.
+Then restart the API. [Database health](http://localhost:8000/api/v1/health/database) performs a read-only `SELECT 1`. Migrations do not run at normal application startup. An explicit first-deploy option can initialize a verified empty PostgreSQL database using server-held credentials; see [deployment](docs/DEPLOYMENT.md#initialize-an-empty-database-with-server-held-credentials). Do not run downgrade commands against real data without reviewing their data loss implications.
 
 ## Deploy
 

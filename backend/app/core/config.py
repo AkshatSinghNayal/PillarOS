@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     jwt_refresh_token_expire_days: int = Field(default=7, ge=1, le=30)
     frontend_url: str = "http://localhost:5173"
     app_env: str = "development"
+    pillaros_initialize_empty_database: bool = False
 
     @model_validator(mode="after")
     def production(self):

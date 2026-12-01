@@ -1,3 +1,6 @@
+from contextlib import asynccontextmanager
+import logging
+
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -8,9 +11,18 @@ from app.core.config import settings
 from app.core.body_limit import BodyLimitMiddleware
 from app.core.security import check_origin
 from app.db.session import get_db
+from app.db.bootstrap import initialize_empty_database
 from app.routers import auth, content, imports, planner, assessments, revisions, analytics, backup
 
-app = FastAPI(title="PillarOS", version="0.1.0", dependencies=[Depends(check_origin)])
+@asynccontextmanager
+async def lifespan(app):
+    result = initialize_empty_database()
+    if result != "disabled":
+        logging.getLogger("uvicorn.error").info("PillarOS first-deploy initialization: %s", result)
+    yield
+
+
+app = FastAPI(title="PillarOS", version="0.1.0", dependencies=[Depends(check_origin)], lifespan=lifespan)
 app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
