@@ -11,22 +11,22 @@ router = APIRouter(tags=["imports"])
 
 
 @router.post("/imports/preview")
-async def import_preview(
+def import_preview(
     file: UploadFile = File(...), user: User = Depends(current_user), db: Session = Depends(get_db)
 ):
-    document = parse_document(file.filename or "", await file.read(MAX_BYTES + 1))
+    document = parse_document(file.filename or "", file.file.read(MAX_BYTES + 1))
     return {"summary": preview(db, user, document), "document": document.model_dump()}
 
 
 @router.post("/imports/confirm")
-async def import_confirm(
+def import_confirm(
     file: UploadFile = File(...),
     mode: Literal["create", "merge", "update", "skip"] = Form("create"),
     pillar_id: str | None = Form(None),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
-    document = parse_document(file.filename or "", await file.read(MAX_BYTES + 1))
+    document = parse_document(file.filename or "", file.file.read(MAX_BYTES + 1))
     return persist(db, user, document, file.filename or "import", mode, pillar_id)
 
 

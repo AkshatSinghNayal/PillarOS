@@ -17,6 +17,7 @@ from app.models.entities import (
     Question,
     PracticalTask,
     ImportBatch,
+    uid,
 )
 from app.schemas.imports import ImportDocument
 from app.services.common import owned, apply
@@ -223,6 +224,19 @@ def parse_document(filename, content: bytes) -> ImportDocument:
 
 
 def preview(db, user, document):
+    roadmap_ext_ids = list({c.roadmap.id for c in document.curricula})
+    existing_by_ext = (
+        {
+            r.external_id: r
+            for r in db.scalars(
+                select(Roadmap).where(
+                    Roadmap.user_id == user.id, Roadmap.external_id.in_(roadmap_ext_ids)
+                )
+            )
+        }
+        if roadmap_ext_ids
+        else {}
+    )
     summary = {
         "pillars": len({c.pillar.id for c in document.curricula}),
         "roadmaps": len(document.curricula),
@@ -234,9 +248,7 @@ def preview(db, user, document):
         "conflicts": [],
     }
     for c in document.curricula:
-        existing = db.scalar(
-            select(Roadmap).where(Roadmap.user_id == user.id, Roadmap.external_id == c.roadmap.id)
-        )
+        existing = existing_by_ext.get(c.roadmap.id)
         if existing:
             summary["conflicts"].append(
                 {"roadmap": c.roadmap.id, "title": existing.title, "existing_id": existing.id}
@@ -260,120 +272,256 @@ def persist(db, user, document, filename, mode, pillar_id=None):
     destination = owned(db, Pillar, pillar_id, user) if pillar_id else None
     created_topics = updated_topics = skipped = 0
 
-    def upsert(model, conditions, values):
-        row = db.scalar(select(model).where(model.user_id == user.id, *conditions))
-        created = row is None
-        if created:
-            row = model(user_id=user.id, **values)
-            db.add(row)
-            db.flush()
-        elif mode == "update":
-            apply(row, values)
-        return row, created
+    user_pillars = list(db.scalars(select(Pillar).where(Pillar.user_id == user.id)))
+    pillars_by_id = {p.id: p for p in user_pillars}
+    pillars_by_title = {}
+    for p in user_pillars:
+        pillars_by_title.setdefault(p.title, p)
+
+    roadmap_ext_ids = list({c.roadmap.id for c in document.curricula})
+    roadmaps_by_ext = (
+        {
+            r.external_id: r
+            for r in db.scalars(
+                select(Roadmap).where(
+                    Roadmap.user_id == user.id, Roadmap.external_id.in_(roadmap_ext_ids)
+                )
+            )
+        }
+        if roadmap_ext_ids
+        else {}
+    )
+
+    active_roadmap_ids = [r.id for r in roadmaps_by_ext.values()] if mode != "skip" else []
+    weeks_by_num = {}
+    weeks_by_ext = {}
+    days_by_num = {}
+    days_by_ext = {}
+    topics_by_ext = {}
+    resources_by_topic_url = {}
+    assessments_by_week = {}
+    questions_by_ext = {}
+    tasks_by_ext = {}
+
+    if active_roadmap_ids:
+        for w in db.scalars(
+            select(Week).where(Week.user_id == user.id, Week.roadmap_id.in_(active_roadmap_ids))
+        ):
+            weeks_by_num[(w.roadmap_id, w.number)] = w
+            weeks_by_ext[(w.roadmap_id, w.external_id)] = w
+        for d in db.scalars(
+            select(Day)
+            .join(Week, Day.week_id == Week.id)
+            .where(Day.user_id == user.id, Week.roadmap_id.in_(active_roadmap_ids))
+        ):
+            days_by_num[(d.week_id, d.number)] = d
+            days_by_ext[(d.week_id, d.external_id)] = d
+        for t in db.scalars(
+            select(Topic).where(Topic.user_id == user.id, Topic.roadmap_id.in_(active_roadmap_ids))
+        ):
+            topics_by_ext[(t.roadmap_id, t.external_id)] = t
+        for r in db.scalars(
+            select(Resource)
+            .join(Topic, Resource.topic_id == Topic.id)
+            .where(Resource.user_id == user.id, Topic.roadmap_id.in_(active_roadmap_ids))
+        ):
+            resources_by_topic_url[(r.topic_id, r.url)] = r
+        for a in db.scalars(
+            select(Assessment)
+            .join(Week, Assessment.week_id == Week.id)
+            .where(Assessment.user_id == user.id, Week.roadmap_id.in_(active_roadmap_ids))
+        ):
+            assessments_by_week[a.week_id] = a
+        for q in db.scalars(
+            select(Question)
+            .join(Assessment, Question.assessment_id == Assessment.id)
+            .join(Week, Assessment.week_id == Week.id)
+            .where(Question.user_id == user.id, Week.roadmap_id.in_(active_roadmap_ids))
+        ):
+            questions_by_ext[(q.assessment_id, q.external_id)] = q
+        for pt in db.scalars(
+            select(PracticalTask)
+            .join(Assessment, PracticalTask.assessment_id == Assessment.id)
+            .join(Week, Assessment.week_id == Week.id)
+            .where(PracticalTask.user_id == user.id, Week.roadmap_id.in_(active_roadmap_ids))
+        ):
+            tasks_by_ext[(pt.assessment_id, pt.external_id)] = pt
+
+    new_pillars = []
+    new_roadmaps = []
+    new_weeks = []
+    new_days = []
+    new_topics = []
+    new_resources = []
+    new_assessments = []
+    new_questions = []
+    new_tasks = []
 
     for c in document.curricula:
         spec = c.roadmap
-        existing = db.scalar(
-            select(Roadmap).where(Roadmap.user_id == user.id, Roadmap.external_id == spec.id)
-        )
+        existing = roadmaps_by_ext.get(spec.id)
         if existing and mode == "skip":
             skipped += 1
             continue
         pillar = destination or (
-            db.get(Pillar, existing.pillar_id)
+            pillars_by_id.get(existing.pillar_id)
             if existing
-            else db.scalar(select(Pillar).where(Pillar.user_id == user.id, Pillar.title == c.pillar.title))
+            else pillars_by_title.get(c.pillar.title)
         )
         if pillar is None:
             pillar = Pillar(
+                id=uid(),
                 user_id=user.id,
                 title=c.pillar.title,
                 color=c.pillar.color,
                 is_dsa="data structures" in c.pillar.title.lower() or c.pillar.title.lower() == "dsa",
             )
-            db.add(pillar)
-            db.flush()
-        roadmap, _ = upsert(
-            Roadmap,
-            [Roadmap.external_id == spec.id],
-            dict(spec.model_dump(exclude={"weeks", "id"}), external_id=spec.id, pillar_id=pillar.id),
+            new_pillars.append(pillar)
+            pillars_by_id[pillar.id] = pillar
+            pillars_by_title.setdefault(pillar.title, pillar)
+
+        roadmap_values = dict(
+            spec.model_dump(exclude={"weeks", "id"}), external_id=spec.id, pillar_id=pillar.id
         )
+        if existing is None:
+            roadmap = Roadmap(id=uid(), user_id=user.id, **roadmap_values)
+            new_roadmaps.append(roadmap)
+            roadmaps_by_ext[spec.id] = roadmap
+        else:
+            roadmap = existing
+            if mode == "update":
+                apply(roadmap, roadmap_values)
+
         for ws in spec.weeks:
             # CSV and Markdown may derive different stable IDs; week/day numbers are also canonical.
-            week = db.scalar(
-                select(Week).where(
-                    Week.user_id == user.id, Week.roadmap_id == roadmap.id, Week.number == ws.number
-                )
-            )
-            if week is None:
-                week, _ = upsert(
-                    Week,
-                    [Week.roadmap_id == roadmap.id, Week.external_id == ws.id],
-                    {"roadmap_id": roadmap.id, "external_id": ws.id, "number": ws.number, "title": ws.title},
-                )
-            elif mode == "update":
-                week.title = ws.title
-            for ds in ws.days:
-                day = db.scalar(
-                    select(Day).where(Day.user_id == user.id, Day.week_id == week.id, Day.number == ds.number)
-                )
-                if day is None:
-                    day, _ = upsert(
-                        Day,
-                        [Day.week_id == week.id, Day.external_id == ds.id],
-                        {"week_id": week.id, "external_id": ds.id, "number": ds.number, "title": ds.title},
-                    )
+            week = weeks_by_num.get((roadmap.id, ws.number))
+            if week is not None:
+                if mode == "update":
+                    week.title = ws.title
+            else:
+                week = weeks_by_ext.get((roadmap.id, ws.id))
+                week_values = {
+                    "roadmap_id": roadmap.id,
+                    "external_id": ws.id,
+                    "number": ws.number,
+                    "title": ws.title,
+                }
+                if week is None:
+                    week = Week(id=uid(), user_id=user.id, **week_values)
+                    new_weeks.append(week)
+                    weeks_by_num[(roadmap.id, ws.number)] = week
+                    weeks_by_ext[(roadmap.id, ws.id)] = week
                 elif mode == "update":
-                    day.title = ds.title
+                    apply(week, week_values)
+
+            for ds in ws.days:
+                day = days_by_num.get((week.id, ds.number))
+                if day is not None:
+                    if mode == "update":
+                        day.title = ds.title
+                else:
+                    day = days_by_ext.get((week.id, ds.id))
+                    day_values = {
+                        "week_id": week.id,
+                        "external_id": ds.id,
+                        "number": ds.number,
+                        "title": ds.title,
+                    }
+                    if day is None:
+                        day = Day(id=uid(), user_id=user.id, **day_values)
+                        new_days.append(day)
+                        days_by_num[(week.id, ds.number)] = day
+                        days_by_ext[(week.id, ds.id)] = day
+                    elif mode == "update":
+                        apply(day, day_values)
+
                 for ts in ds.topics:
-                    topic, created = upsert(
-                        Topic,
-                        [Topic.roadmap_id == roadmap.id, Topic.external_id == ts.id],
-                        dict(
-                            ts.model_dump(exclude={"id", "resources"}),
-                            external_id=ts.id,
-                            day_id=day.id,
-                            roadmap_id=roadmap.id,
-                        ),
+                    topic = topics_by_ext.get((roadmap.id, ts.id))
+                    topic_values = dict(
+                        ts.model_dump(exclude={"id", "resources"}),
+                        external_id=ts.id,
+                        day_id=day.id,
+                        roadmap_id=roadmap.id,
                     )
+                    created = topic is None
+                    if created:
+                        topic = Topic(id=uid(), user_id=user.id, **topic_values)
+                        new_topics.append(topic)
+                        topics_by_ext[(roadmap.id, ts.id)] = topic
+                    elif mode == "update":
+                        apply(topic, topic_values)
                     created_topics += int(created)
                     updated_topics += int(not created and mode == "update")
+
                     for resource in ts.resources:
-                        upsert(
-                            Resource,
-                            [Resource.topic_id == topic.id, Resource.url == resource.url],
-                            dict(resource.model_dump(), pillar_id=pillar.id, topic_id=topic.id),
-                        )
+                        res = resources_by_topic_url.get((topic.id, resource.url))
+                        res_values = dict(resource.model_dump(), pillar_id=pillar.id, topic_id=topic.id)
+                        if res is None:
+                            res = Resource(id=uid(), user_id=user.id, **res_values)
+                            new_resources.append(res)
+                            resources_by_topic_url[(topic.id, resource.url)] = res
+                        elif mode == "update":
+                            apply(res, res_values)
+
             if ws.assessment:
                 a = ws.assessment
-                assessment, _ = upsert(
-                    Assessment,
-                    [Assessment.week_id == week.id],
-                    {
-                        "week_id": week.id,
-                        "title": f"Week {ws.number}: {ws.title}",
-                        "passing_percentage": a.passing_percentage,
-                        "objectives": a.objectives,
-                    },
-                )
+                assessment = assessments_by_week.get(week.id)
+                assessment_values = {
+                    "week_id": week.id,
+                    "title": f"Week {ws.number}: {ws.title}",
+                    "passing_percentage": a.passing_percentage,
+                    "objectives": a.objectives,
+                }
+                if assessment is None:
+                    assessment = Assessment(id=uid(), user_id=user.id, **assessment_values)
+                    new_assessments.append(assessment)
+                    assessments_by_week[week.id] = assessment
+                elif mode == "update":
+                    apply(assessment, assessment_values)
+
                 for q in a.questions:
-                    upsert(
-                        Question,
-                        [Question.assessment_id == assessment.id, Question.external_id == q.id],
-                        {
-                            "assessment_id": assessment.id,
-                            "external_id": q.id,
-                            "question": q.question,
-                            "max_marks": q.max_marks,
-                        },
-                    )
+                    question = questions_by_ext.get((assessment.id, q.id))
+                    question_values = {
+                        "assessment_id": assessment.id,
+                        "external_id": q.id,
+                        "question": q.question,
+                        "max_marks": q.max_marks,
+                    }
+                    if question is None:
+                        question = Question(id=uid(), user_id=user.id, **question_values)
+                        new_questions.append(question)
+                        questions_by_ext[(assessment.id, q.id)] = question
+                    elif mode == "update":
+                        apply(question, question_values)
+
                 for task in a.practical_tasks:
                     ident = task.id or slug(task.title)
-                    upsert(
-                        PracticalTask,
-                        [PracticalTask.assessment_id == assessment.id, PracticalTask.external_id == ident],
-                        dict(task.model_dump(exclude={"id"}), assessment_id=assessment.id, external_id=ident),
+                    pt = tasks_by_ext.get((assessment.id, ident))
+                    task_values = dict(
+                        task.model_dump(exclude={"id"}), assessment_id=assessment.id, external_id=ident
                     )
+                    if pt is None:
+                        pt = PracticalTask(id=uid(), user_id=user.id, **task_values)
+                        new_tasks.append(pt)
+                        tasks_by_ext[(assessment.id, ident)] = pt
+                    elif mode == "update":
+                        apply(pt, task_values)
+
+    for batch in (
+        new_pillars,
+        new_roadmaps,
+        new_weeks,
+        new_days,
+        new_topics,
+        new_resources,
+        new_assessments,
+        new_questions,
+        new_tasks,
+    ):
+        if batch:
+            db.add_all(batch)
+            db.flush()
+
     summary.update(created_topics=created_topics, updated_topics=updated_topics, skipped_roadmaps=skipped)
     db.add(ImportBatch(user_id=user.id, filename=filename[:300], mode=mode, summary=summary))
     db.flush()

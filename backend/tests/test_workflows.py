@@ -592,3 +592,136 @@ def test_active_week_is_derived_from_pending_topics(client, curriculum):
     for topic in client.get("/api/v1/topics").json():
         client.patch("/api/v1/topics/" + topic["id"], json={"status": "MASTERED"})
     assert client.get("/api/v1/dashboard").json()["pillars"][0]["active_week"] is None
+
+
+def test_large_multi_pillar_import_and_backup_restore(client, account):
+    document = {
+        "schema_version": 1,
+        "curricula": [
+            {
+                "pillar": {"id": f"pillar-{p}", "title": f"Pillar {p}", "color": "#818CF8"},
+                "roadmap": {
+                    "id": f"roadmap-{p}",
+                    "title": f"Roadmap {p}",
+                    "weeks": [
+                        {
+                            "id": f"p{p}-w{w}",
+                            "number": w,
+                            "title": f"Week {w}",
+                            "days": [
+                                {
+                                    "id": f"p{p}-w{w}-d{d}",
+                                    "number": d,
+                                    "title": f"Day {d}",
+                                    "topics": [
+                                        {
+                                            "id": f"p{p}-w{w}-d{d}-t1",
+                                            "title": f"Topic {p}-{w}-{d}",
+                                            "estimated_minutes": 60,
+                                            "resources": [
+                                                {
+                                                    "title": "Reference",
+                                                    "url": f"https://example.com/{p}/{w}/{d}",
+                                                    "type": "documentation",
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                }
+                                for d in range(1, 7)
+                            ],
+                            "assessment": {
+                                "passing_percentage": 80,
+                                "questions": [
+                                    {
+                                        "id": f"p{p}-w{w}-q{q}",
+                                        "question": f"Question {p}.{w}.{q}?",
+                                        "max_marks": 2,
+                                    }
+                                    for q in range(1, 51)
+                                ],
+                                "practical_tasks": [
+                                    {
+                                        "id": f"p{p}-w{w}-task",
+                                        "title": f"Task {p}.{w}",
+                                        "max_marks": 100,
+                                        "rubric": [{"category": "Design", "max_marks": 100}],
+                                    }
+                                ],
+                            },
+                        }
+                        for w in range(1, 9)
+                    ],
+                },
+            }
+            for p in range(1, 6)
+        ],
+    }
+    payload = json.dumps(document).encode("utf-8")
+
+    preview_res = client.post(
+        "/api/v1/imports/preview",
+        files={"file": ("multi-pillar.json", payload, "application/json")},
+    )
+    assert preview_res.status_code == 200, preview_res.text
+    assert preview_res.json()["summary"] == {
+        "pillars": 5,
+        "roadmaps": 5,
+        "weeks": 40,
+        "days": 240,
+        "topics": 240,
+        "questions": 2000,
+        "practical_tasks": 40,
+        "conflicts": [],
+    }
+
+    create_res = client.post(
+        "/api/v1/imports/confirm",
+        files={"file": ("multi-pillar.json", payload, "application/json")},
+        data={"mode": "create"},
+    )
+    assert create_res.status_code == 200, create_res.text
+    assert create_res.json()["created_topics"] == 240
+
+    merge_res = client.post(
+        "/api/v1/imports/confirm",
+        files={"file": ("multi-pillar.json", payload, "application/json")},
+        data={"mode": "merge"},
+    )
+    assert merge_res.status_code == 200, merge_res.text
+    assert merge_res.json()["created_topics"] == 0 and merge_res.json()["updated_topics"] == 0
+
+    update_res = client.post(
+        "/api/v1/imports/confirm",
+        files={"file": ("multi-pillar.json", payload, "application/json")},
+        data={"mode": "update"},
+    )
+    assert update_res.status_code == 200, update_res.text
+    assert update_res.json()["updated_topics"] == 240
+
+    skip_res = client.post(
+        "/api/v1/imports/confirm",
+        files={"file": ("multi-pillar.json", payload, "application/json")},
+        data={"mode": "skip"},
+    )
+    assert skip_res.status_code == 200, skip_res.text
+    assert skip_res.json()["skipped_roadmaps"] == 5
+
+    backup = client.get("/api/v1/exports/backup")
+    assert backup.status_code == 200, backup.text
+    with Client(client.app) as other:
+        register(other, "bulk-restore@example.com")
+        restore_res = other.post(
+            "/api/v1/exports/restore",
+            files={"file": ("backup.json", backup.content, "application/json")},
+        )
+        assert restore_res.status_code == 200, restore_res.text
+        assert restore_res.json()["created"] > 2000
+        assert len(other.get("/api/v1/topics?limit=1000").json()) == 240
+        assert (
+            other.post(
+                "/api/v1/exports/restore",
+                files={"file": ("backup.json", backup.content, "application/json")},
+            ).json()["created"]
+            == 0
+        )

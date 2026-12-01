@@ -238,8 +238,8 @@ def validate_backup(content):
 
 
 @router.post("/exports/restore/preview")
-async def preview_restore(file: UploadFile = File(...), user: User = Depends(current_user)):
-    document = validate_backup(await file.read(MAX_BACKUP + 1))
+def preview_restore(file: UploadFile = File(...), user: User = Depends(current_user)):
+    document = validate_backup(file.file.read(MAX_BACKUP + 1))
     return {
         "version": 1,
         "counts": {name: len(values) for name, values in document["tables"].items()},
@@ -248,13 +248,13 @@ async def preview_restore(file: UploadFile = File(...), user: User = Depends(cur
 
 
 @router.post("/exports/restore")
-async def restore(
+def restore(
     file: UploadFile = File(...),
     restore_preferences: bool = Form(False),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
-    content = await file.read(MAX_BACKUP + 1)
+    content = file.file.read(MAX_BACKUP + 1)
     document = validate_backup(content)
     checksum = hashlib.sha256(content).hexdigest()
     if db.scalar(
@@ -263,67 +263,137 @@ async def restore(
         return {"created": 0, "message": "This backup was already restored"}
     mapping = {}
     created = skipped = 0
+    natural_fields = {
+        m.Roadmap: ("external_id",),
+        m.Week: ("roadmap_id", "number"),
+        m.Day: ("week_id", "number"),
+        m.Topic: ("roadmap_id", "external_id"),
+        m.Assessment: ("week_id",),
+        m.Question: ("assessment_id", "external_id"),
+        m.PracticalTask: ("assessment_id", "external_id"),
+        m.DailyPlan: ("date",),
+    }
+    target_names = {
+        "pillar": "pillars",
+        "topic": "topics",
+        "session": "study_sessions",
+        "question": "assessment_questions",
+        "practical": "practical_tasks",
+        "plan": "daily_plans",
+    }
     for name, model in BY_TABLE.items():
-        for source in document["tables"][name]:
+        records = document["tables"][name]
+        if not records:
+            continue
+        fks = [
+            (column.key, fk.column.table.name)
+            for column in inspect(model).columns
+            for fk in column.foreign_keys
+            if fk.column.table.name != "users"
+        ]
+        if model is m.SessionTopic:
+            existing_pairs = set(
+                db.execute(
+                    select(m.SessionTopic.session_id, m.SessionTopic.topic_id)
+                    .join(m.StudySession, m.SessionTopic.session_id == m.StudySession.id)
+                    .where(m.StudySession.user_id == user.id)
+                ).all()
+            )
+            own_by_id = {}
+            existing_by_pk = {}
+            by_natural = {}
+            rev_by_topic = {}
+            rev_by_question = {}
+        else:
+            own_rows = rows(db, model, user)
+            own_by_id = {r.id: r for r in own_rows}
+            existing_by_pk = dict(own_by_id)
+            natural = natural_fields.get(model)
+            by_natural = (
+                {tuple(getattr(r, k) for k in natural): r for r in own_rows} if natural else {}
+            )
+            rev_by_topic = (
+                {r.topic_id: r for r in own_rows if r.topic_id} if model is m.RevisionItem else {}
+            )
+            rev_by_question = (
+                {r.question_id: r for r in own_rows if r.question_id}
+                if model is m.RevisionItem
+                else {}
+            )
+            candidate_ids = [
+                source["id"]
+                if source["id"] in own_by_id
+                else str(uuid5(UUID(user.id), name + ":" + source["id"]))
+                for source in records
+                if "id" in source
+            ]
+            unknown_ids = [cid for cid in candidate_ids if cid not in existing_by_pk]
+            for idx in range(0, len(unknown_ids), 500):
+                chunk = unknown_ids[idx : idx + 500]
+                for row in db.scalars(select(model).where(model.id.in_(chunk))):
+                    existing_by_pk[row.id] = row
+
+        to_add = []
+        for source in records:
             value = dict(source)
             old_id = value.get("id")
             if old_id:
-                own_original = db.scalar(select(model).where(model.id == old_id, model.user_id == user.id))
-                value["id"] = old_id if own_original else str(uuid5(UUID(user.id), name + ":" + old_id))
-            for column in inspect(model).columns:
-                for fk in column.foreign_keys:
-                    target = fk.column.table.name
-                    if target != "users" and value[column.key] is not None:
-                        value[column.key] = mapping[(target, value[column.key])]
+                value["id"] = (
+                    old_id
+                    if old_id in own_by_id
+                    else str(uuid5(UUID(user.id), name + ":" + old_id))
+                )
+            for col_key, target_table in fks:
+                if value[col_key] is not None:
+                    value[col_key] = mapping[(target_table, value[col_key])]
             if model is m.Note and value["target_id"]:
-                target_names = {
-                    "pillar": "pillars",
-                    "topic": "topics",
-                    "session": "study_sessions",
-                    "question": "assessment_questions",
-                    "practical": "practical_tasks",
-                    "plan": "daily_plans",
-                }
                 value["target_id"] = mapping.get((target_names.get(value["target_type"]), value["target_id"]))
                 if not value["target_id"]:
                     value["target_type"] = None
-            existing = (
-                db.get(model, value["id"])
-                if old_id
-                else db.get(model, (value["session_id"], value["topic_id"]))
-            )
-            if not existing and model is not m.SessionTopic:
-                # Resolve natural-key conflicts before inserting dependent rows.
-                natural = {
-                    m.Roadmap: ["external_id"],
-                    m.Week: ["roadmap_id", "number"],
-                    m.Day: ["week_id", "number"],
-                    m.Topic: ["roadmap_id", "external_id"],
-                    m.Assessment: ["week_id"],
-                    m.Question: ["assessment_id", "external_id"],
-                    m.PracticalTask: ["assessment_id", "external_id"],
-                    m.DailyPlan: ["date"],
-                }.get(model)
-                if model is m.RevisionItem:
-                    natural = ["topic_id"] if value["topic_id"] else ["question_id"]
-                if natural:
-                    existing = db.scalar(
-                        select(model).where(
-                            model.user_id == user.id, *(getattr(model, key) == value[key] for key in natural)
+
+            if model is m.SessionTopic:
+                pair = (value["session_id"], value["topic_id"])
+                existing = pair in existing_pairs
+            else:
+                existing = existing_by_pk.get(value["id"])
+                if not existing:
+                    if model is m.RevisionItem:
+                        existing = (
+                            rev_by_topic.get(value["topic_id"])
+                            if value["topic_id"]
+                            else rev_by_question.get(value["question_id"])
                         )
-                    )
+                    elif natural_fields.get(model):
+                        nat_key = tuple(value[k] for k in natural_fields[model])
+                        existing = by_natural.get(nat_key)
+
             if existing:
                 skipped += 1
                 if old_id:
                     mapping[(name, old_id)] = existing.id
                 continue
+
             if model is not m.SessionTopic:
                 value["user_id"] = user.id
-            db.add(model(**value))
-            db.flush()
+            row = model(**value)
+            to_add.append(row)
             created += 1
+            if model is m.SessionTopic:
+                existing_pairs.add((value["session_id"], value["topic_id"]))
+            else:
+                existing_by_pk[value["id"]] = row
+                if model is m.RevisionItem:
+                    if value["topic_id"]:
+                        rev_by_topic[value["topic_id"]] = row
+                    else:
+                        rev_by_question[value["question_id"]] = row
+                elif natural_fields.get(model):
+                    by_natural[tuple(value[k] for k in natural_fields[model])] = row
             if old_id:
                 mapping[(name, old_id)] = value["id"]
+        if to_add:
+            db.add_all(to_add)
+            db.flush()
     if restore_preferences:
         profile = Profile.model_validate(document["profile"])
         for key, value in profile.model_dump().items():
