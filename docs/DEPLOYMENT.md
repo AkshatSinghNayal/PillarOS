@@ -1,6 +1,6 @@
 # Deployment
 
-Deploy the React build and API at one origin behind HTTPS. No deployment or paid resource has been created by this implementation.
+Deploy the React build and API at one origin behind HTTPS. See [deployment status](DEPLOYMENT_STATUS.md) for the current frontend deployment and pending backend setup. No paid resource has been created.
 
 ## Recommended: Vercel + Render + Neon
 
